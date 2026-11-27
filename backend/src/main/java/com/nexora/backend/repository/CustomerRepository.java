@@ -1,3 +1,4 @@
+
 package com.nexora.backend.repository;
 
 import java.util.List;
@@ -37,6 +38,11 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     long countByAssignedToIsNull();
 
+    // Employee-specific dashboard statistics
+    long countByAssignedToId(Long userId);
+
+    long countByAssignedToIdAndStatus(Long userId, CustomerStatus status);
+
     @Query("""
         SELECT c
         FROM Customer c
@@ -62,4 +68,5 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
             @Param("status") CustomerStatus status,
             Pageable pageable
     );
+
 }

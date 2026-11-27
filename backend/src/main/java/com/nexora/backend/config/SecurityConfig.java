@@ -1,8 +1,8 @@
+
 package com.nexora.backend.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -19,16 +19,15 @@ public class SecurityConfig {
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
     public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
-
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http)
+            throws Exception {
 
         AuthenticationEntryPoint authenticationEntryPoint =
                 (request, response, authException) -> {
-
                     response.sendError(
                             HttpStatus.UNAUTHORIZED.value(),
                             "Unauthorized"
@@ -37,7 +36,6 @@ public class SecurityConfig {
 
         AccessDeniedHandler accessDeniedHandler =
                 (request, response, accessDeniedException) -> {
-
                     response.sendError(
                             HttpStatus.FORBIDDEN.value(),
                             "Forbidden"
@@ -45,7 +43,6 @@ public class SecurityConfig {
                 };
 
         http
-
             .csrf(csrf -> csrf.disable())
 
             .sessionManagement(session ->
@@ -60,14 +57,16 @@ public class SecurityConfig {
 
             .authorizeHttpRequests(auth -> auth
 
-                .requestMatchers("/api/auth/login").permitAll()
+                // Public endpoints
+                .requestMatchers("/api/auth/login", "/error").permitAll()
 
+                // ADMIN-only endpoints
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                .requestMatchers("/api/users/**").hasRole("ADMIN")
+                .requestMatchers("/api/roles/**").hasRole("ADMIN")
 
-                .requestMatchers(HttpMethod.POST, "/api/users").hasRole("ADMIN")
-
+                // All remaining endpoints require authentication
                 .anyRequest().authenticated()
-
             )
 
             .addFilterBefore(
