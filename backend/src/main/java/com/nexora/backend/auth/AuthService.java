@@ -1,3 +1,4 @@
+
 package com.nexora.backend.auth;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -10,14 +11,13 @@ import com.nexora.backend.service.UserService;
 public class AuthService {
 
     private final UserService userService;
-
     private final PasswordEncoder passwordEncoder;
-
     private final JwtService jwtService;
 
-    public AuthService(UserService userService,
-                       PasswordEncoder passwordEncoder,
-                       JwtService jwtService) {
+    public AuthService(
+            UserService userService,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService) {
 
         this.userService = userService;
         this.passwordEncoder = passwordEncoder;
@@ -27,16 +27,17 @@ public class AuthService {
     public LoginResponse login(LoginRequest request) {
 
         User user = userService.getUserByEmail(request.getEmail())
-                .orElseThrow(() -> new InvalidLoginException("Invalid email or password"));
+                .orElseThrow(() ->
+                        new InvalidLoginException("Invalid email or password"));
 
-        if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+        if (!passwordEncoder.matches(
+                request.getPassword(), user.getPassword())) {
 
             throw new InvalidLoginException("Invalid email or password");
         }
 
-        if (!user.getActive()) {
-
-            throw new InvalidLoginException("User account is inactive");
+        if (!Boolean.TRUE.equals(user.getActive())) {
+            throw new InvalidLoginException("Invalid email or password");
         }
 
         String role = user.getRole().getName().name();

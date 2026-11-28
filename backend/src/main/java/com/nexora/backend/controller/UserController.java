@@ -3,6 +3,8 @@ package com.nexora.backend.controller;
 
 import java.util.List;
 
+import jakarta.validation.Valid;
+
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,7 +30,6 @@ public class UserController {
 
     @GetMapping
     public List<UserResponse> getAllUsers() {
-
         return userService.getAllUsers()
                 .stream()
                 .map(this::convertToResponse)
@@ -36,7 +37,8 @@ public class UserController {
     }
 
     @PostMapping
-    public UserResponse createUser(@RequestBody CreateUserRequest request) {
+    public UserResponse createUser(
+            @Valid @RequestBody CreateUserRequest request) {
 
         Role role = new Role();
         role.setId(request.getRoleId());
@@ -54,7 +56,6 @@ public class UserController {
     }
 
     private UserResponse convertToResponse(User user) {
-
         return new UserResponse(
                 user.getId(),
                 user.getFullName(),

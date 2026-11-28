@@ -1,3 +1,4 @@
+
 package com.nexora.backend.config;
 
 import java.io.IOException;
@@ -25,8 +26,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final UserService userService;
 
-    public JwtAuthenticationFilter(JwtService jwtService,
-                                   UserService userService) {
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserService userService) {
 
         this.jwtService = jwtService;
         this.userService = userService;
@@ -42,7 +44,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String authHeader = request.getHeader("Authorization");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-
             filterChain.doFilter(request, response);
             return;
         }
@@ -51,17 +52,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         try {
 
-            String email = jwtService.extractEmail(token);
+            if (SecurityContextHolder.getContext().getAuthentication() == null
+                    && jwtService.isTokenValid(token)) {
 
-            if (email != null &&
-                SecurityContextHolder.getContext().getAuthentication() == null) {
+                String email = jwtService.extractEmail(token);
 
-                if (jwtService.isTokenValid(token)) {
+                if (email != null && !email.isBlank()) {
 
                     User user = userService.getUserByEmail(email)
                             .orElse(null);
 
-                    if (user != null && user.getActive()) {
+                    if (user != null
+                            && Boolean.TRUE.equals(user.getActive())
+                            && user.getRole() != null
+                            && user.getRole().getName() != null) {
 
                         String role = user.getRole().getName().name();
 
@@ -81,12 +85,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
             }
 
-        } catch (Exception e) {
+        } catch (io.jsonwebtoken.JwtException
+                | IllegalArgumentException e) {
 
-            e.printStackTrace();
+            SecurityContextHolder.clearContext();
         }
 
         filterChain.doFilter(request, response);
     }
-
 }
