@@ -1,7 +1,6 @@
 
 package com.nexora.backend.controller;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -12,7 +11,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,11 +22,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.nexora.backend.entity.Customer;
+import com.nexora.backend.dto.CustomerRequest;
+import com.nexora.backend.dto.CustomerResponse;
 import com.nexora.backend.entity.CustomerStatus;
-import com.nexora.backend.entity.User;
 import com.nexora.backend.service.CustomerService;
-import com.nexora.backend.service.UserService;
 
 import jakarta.validation.Valid;
 
@@ -37,7 +34,6 @@ import jakarta.validation.Valid;
 public class CustomerController {
 
     private final CustomerService customerService;
-    private final UserService userService;
 
     private static final Set<String> ALLOWED_SORT_FIELDS = Set.of(
             "id", "fullName", "email", "phone", "company",
@@ -45,15 +41,12 @@ public class CustomerController {
             "createdAt", "updatedAt"
     );
 
-    public CustomerController(
-            CustomerService customerService,
-            UserService userService) {
+    public CustomerController(CustomerService customerService) {
         this.customerService = customerService;
-        this.userService = userService;
     }
 
     @GetMapping
-    public Page<Customer> getAllCustomers(
+    public Page<CustomerResponse> getAllCustomers(
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String email,
             @RequestParam(required = false) String phone,
@@ -66,8 +59,7 @@ public class CustomerController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
-            @RequestParam(defaultValue = "desc") String direction,
-            Authentication authentication) {
+            @RequestParam(defaultValue = "desc") String direction) {
 
         if (page < 0 || size < 1 || size > 100) {
             throw new ResponseStatusException(
@@ -91,145 +83,65 @@ public class CustomerController {
             );
         }
 
-        User currentUser = getCurrentUser(authentication);
-
-        if (isSalesExecutive(currentUser)) {
-            assignedTo = currentUser.getId();
-        }
-
         Sort sort = direction.equalsIgnoreCase("asc")
                 ? Sort.by(sortBy).ascending()
                 : Sort.by(sortBy).descending();
 
         Pageable pageable = PageRequest.of(page, size, sort);
 
-        return customerService.searchCustomersWithFilters(
-                search, email, phone, company, source,
-                address, notes, assignedTo, status, pageable
+        return customerService.searchCustomerResponsesWithFilters(
+                search,
+                email,
+                phone,
+                company,
+                source,
+                address,
+                notes,
+                assignedTo,
+                status,
+                pageable
         );
     }
 
     @GetMapping("/stats")
-    public Map<String, Object> getCustomerStatistics(
-            Authentication authentication) {
-
-        User currentUser = getCurrentUser(authentication);
-
-        if (isSalesExecutive(currentUser)) {
-            return customerService.getCustomerStatistics(currentUser.getId());
-        }
-
-        Map<String, Object> statistics = new LinkedHashMap<>();
-
-        statistics.put("totalCustomers", customerService.getTotalCustomers());
-        statistics.put("leads",
-                customerService.getCustomersByStatusCount(CustomerStatus.LEAD));
-        statistics.put("prospects",
-                customerService.getCustomersByStatusCount(CustomerStatus.PROSPECT));
-        statistics.put("customers",
-                customerService.getCustomersByStatusCount(CustomerStatus.CUSTOMER));
-        statistics.put("inactive",
-                customerService.getCustomersByStatusCount(CustomerStatus.INACTIVE));
-        statistics.put("assignedCustomers",
-                customerService.getAssignedCustomersCount());
-        statistics.put("unassignedCustomers",
-                customerService.getUnassignedCustomersCount());
-
-        return statistics;
+    public Map<String, Object> getCustomerStatistics() {
+        return customerService.getCustomerStatistics();
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<Customer> getCustomerById(
-            @PathVariable Long id,
-            Authentication authentication) {
+    public ResponseEntity<CustomerResponse> getCustomerById(
+            @PathVariable Long id) {
 
-        User currentUser = getCurrentUser(authentication);
-
-        return customerService.getCustomerById(id)
-                .filter(customer -> canAccessCustomer(customer, currentUser))
+        return customerService.getCustomerResponseById(id)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
     }
 
     @PostMapping
-    public Customer createCustomer(
-            @Valid @RequestBody Customer customer,
-            Authentication authentication) {
+    public ResponseEntity<CustomerResponse> createCustomer(
+            @Valid @RequestBody CustomerRequest request) {
 
-        User currentUser = getCurrentUser(authentication);
+        CustomerResponse response = customerService.createCustomer(request);
 
-        if (isSalesExecutive(currentUser)) {
-            customer.setAssignedTo(currentUser);
-        }
-
-        return customerService.saveCustomer(customer);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Customer> updateCustomer(
+    public ResponseEntity<CustomerResponse> updateCustomer(
             @PathVariable Long id,
-            @Valid @RequestBody Customer customer,
-            Authentication authentication) {
+            @Valid @RequestBody CustomerRequest request) {
 
-        User currentUser = getCurrentUser(authentication);
+        CustomerResponse response = customerService.updateCustomer(id, request);
 
-        return customerService.getCustomerById(id)
-                .filter(existingCustomer ->
-                        canAccessCustomer(existingCustomer, currentUser))
-                .map(existingCustomer -> {
-
-                    existingCustomer.setFullName(customer.getFullName());
-                    existingCustomer.setEmail(customer.getEmail());
-                    existingCustomer.setPhone(customer.getPhone());
-                    existingCustomer.setCompany(customer.getCompany());
-                    existingCustomer.setStatus(customer.getStatus());
-                    existingCustomer.setSource(customer.getSource());
-                    existingCustomer.setAddress(customer.getAddress());
-                    existingCustomer.setNotes(customer.getNotes());
-
-                    if (!isSalesExecutive(currentUser)) {
-                        existingCustomer.setAssignedTo(customer.getAssignedTo());
-                    }
-
-                    return ResponseEntity.ok(
-                            customerService.saveCustomer(existingCustomer)
-                    );
-                })
-                .orElse(ResponseEntity.notFound().build());
+        return ResponseEntity.ok(response);
     }
 
     @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteCustomer(@PathVariable Long id) {
 
-        if (customerService.getCustomerById(id).isEmpty()) {
-            return ResponseEntity.notFound().build();
-        }
-
         customerService.deleteCustomer(id);
 
         return ResponseEntity.noContent().build();
-    }
-
-    private User getCurrentUser(Authentication authentication) {
-        return userService.getUserByEmail(authentication.getName())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED,
-                        "Authenticated user not found"
-                ));
-    }
-
-    private boolean isSalesExecutive(User user) {
-        return user.getRole().getName().name().equals("SALES_EXECUTIVE");
-    }
-
-    private boolean canAccessCustomer(Customer customer, User currentUser) {
-
-        if (!isSalesExecutive(currentUser)) {
-            return true;
-        }
-
-        return customer.getAssignedTo() != null
-                && customer.getAssignedTo().getId().equals(currentUser.getId());
     }
 }

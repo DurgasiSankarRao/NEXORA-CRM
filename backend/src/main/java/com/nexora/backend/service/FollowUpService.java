@@ -10,6 +10,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.nexora.backend.entity.Customer;
 import com.nexora.backend.entity.FollowUp;
@@ -36,24 +37,42 @@ public class FollowUpService {
         this.userRepository = userRepository;
     }
 
+    // =========================================================
+    // GET FOLLOW-UPS BY CUSTOMER
+    // =========================================================
+
+    @Transactional(readOnly = true)
     public List<FollowUp> getFollowUpsByCustomer(Long customerId) {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)) {
-            checkCustomerOwnership(customerId, currentUser);
-        }
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() ->
+                        new RuntimeException("Customer not found"));
+
+        checkCustomerAccess(customer, currentUser);
 
         return followUpRepository
                 .findByCustomerIdOrderByFollowUpDateAsc(customerId)
                 .stream()
-                .filter(followUp -> canAccessFollowUp(followUp, currentUser))
+                .filter(followUp ->
+                        canAccessFollowUp(followUp, currentUser))
+                .peek(this::prepareFollowUpResponse)
                 .toList();
     }
 
+    // =========================================================
+    // GET FOLLOW-UPS BY USER
+    // =========================================================
+
+    @Transactional(readOnly = true)
     public List<FollowUp> getFollowUpsByUser(Long userId) {
 
         User currentUser = getAuthenticatedUser();
+
+        if (userId == null) {
+            throw new IllegalArgumentException("User ID is required");
+        }
 
         if (isSalesExecutive(currentUser)
                 && !userId.equals(currentUser.getId())) {
@@ -62,93 +81,172 @@ public class FollowUpService {
                     "You cannot view another user's follow-ups");
         }
 
-        Long requestedUserId = isSalesExecutive(currentUser)
-                ? currentUser.getId()
-                : userId;
+        if (isSalesManager(currentUser)) {
+
+            User requestedUser = userRepository.findById(userId)
+                    .orElseThrow(() ->
+                            new RuntimeException("User not found"));
+
+            boolean isOwnUser =
+                    requestedUser.getId().equals(currentUser.getId());
+
+            boolean isOwnTeamExecutive =
+                    isSalesExecutive(requestedUser)
+                    && requestedUser.getManager() != null
+                    && requestedUser.getManager().getId()
+                            .equals(currentUser.getId());
+
+            if (!isOwnUser && !isOwnTeamExecutive) {
+                throw new AccessDeniedException(
+                        "You cannot view follow-ups outside your team");
+            }
+        }
 
         return followUpRepository
-                .findByAssignedToIdOrderByFollowUpDateAsc(requestedUserId)
+                .findByAssignedToIdOrderByFollowUpDateAsc(userId)
                 .stream()
-                .filter(followUp -> canAccessFollowUp(followUp, currentUser))
+                .filter(followUp ->
+                        canAccessFollowUp(followUp, currentUser))
+                .peek(this::prepareFollowUpResponse)
                 .toList();
     }
 
+    // =========================================================
+    // GET FOLLOW-UPS BY STATUS
+    // =========================================================
+
+    @Transactional(readOnly = true)
     public List<FollowUp> getFollowUpsByStatus(FollowUpStatus status) {
+
+        if (status == null) {
+            throw new IllegalArgumentException(
+                    "Follow-up status is required");
+        }
 
         User currentUser = getAuthenticatedUser();
 
         return followUpRepository
                 .findByStatusOrderByFollowUpDateAsc(status)
                 .stream()
-                .filter(followUp -> canAccessFollowUp(followUp, currentUser))
+                .filter(followUp ->
+                        canAccessFollowUp(followUp, currentUser))
+                .peek(this::prepareFollowUpResponse)
                 .toList();
     }
 
-    // Company-wide follow-up statistics
+    // =========================================================
+    // ROLE-BASED FOLLOW-UP STATISTICS
+    // =========================================================
+
+    @Transactional(readOnly = true)
     public Map<String, Object> getFollowUpStatistics() {
 
-        LocalDateTime now = LocalDateTime.now();
-        Map<String, Object> statistics = new LinkedHashMap<>();
+        User currentUser = getAuthenticatedUser();
 
-        long totalFollowUps = followUpRepository.count();
+        List<FollowUp> accessibleFollowUps =
+                followUpRepository.findAll()
+                        .stream()
+                        .filter(followUp ->
+                                canAccessFollowUp(
+                                        followUp, currentUser))
+                        .toList();
 
-        long pendingFollowUps =
-                followUpRepository.countByStatus(FollowUpStatus.PENDING);
-
-        long upcomingFollowUps =
-                followUpRepository.countByStatusAndFollowUpDateAfter(
-                        FollowUpStatus.PENDING, now);
-
-        long overdueFollowUps =
-                followUpRepository.countByStatusAndFollowUpDateBefore(
-                        FollowUpStatus.PENDING, now);
-
-        long completedFollowUps =
-                followUpRepository.countByStatus(FollowUpStatus.COMPLETED);
-
-        long cancelledFollowUps =
-                followUpRepository.countByStatus(FollowUpStatus.CANCELLED);
-
-        statistics.put("totalFollowUps", totalFollowUps);
-        statistics.put("pendingFollowUps", pendingFollowUps);
-        statistics.put("upcomingFollowUps", upcomingFollowUps);
-        statistics.put("overdueFollowUps", overdueFollowUps);
-        statistics.put("completedFollowUps", completedFollowUps);
-        statistics.put("cancelledFollowUps", cancelledFollowUps);
-
-        return statistics;
+        return calculateStatistics(accessibleFollowUps);
     }
 
-    // Employee-specific follow-up statistics
+    // =========================================================
+    // USER-SPECIFIC FOLLOW-UP STATISTICS
+    // =========================================================
+
+    @Transactional(readOnly = true)
     public Map<String, Object> getFollowUpStatistics(Long userId) {
 
+        if (userId == null) {
+            throw new IllegalArgumentException(
+                    "User ID is required");
+        }
+
+        User currentUser = getAuthenticatedUser();
+
+        if (isSalesExecutive(currentUser)
+                && !userId.equals(currentUser.getId())) {
+
+            throw new AccessDeniedException(
+                    "You cannot view another user's statistics");
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            User requestedUser = userRepository.findById(userId)
+                    .orElseThrow(() ->
+                            new RuntimeException("User not found"));
+
+            boolean isOwnUser =
+                    requestedUser.getId().equals(currentUser.getId());
+
+            boolean isOwnTeamExecutive =
+                    isSalesExecutive(requestedUser)
+                    && requestedUser.getManager() != null
+                    && requestedUser.getManager().getId()
+                            .equals(currentUser.getId());
+
+            if (!isOwnUser && !isOwnTeamExecutive) {
+                throw new AccessDeniedException(
+                        "You cannot view statistics outside your team");
+            }
+        }
+
+        List<FollowUp> userFollowUps =
+                followUpRepository
+                        .findByAssignedToIdOrderByFollowUpDateAsc(userId)
+                        .stream()
+                        .filter(followUp ->
+                                canAccessFollowUp(
+                                        followUp, currentUser))
+                        .toList();
+
+        return calculateStatistics(userFollowUps);
+    }
+
+    // =========================================================
+    // CALCULATE FOLLOW-UP STATISTICS
+    // =========================================================
+
+    private Map<String, Object> calculateStatistics(
+            List<FollowUp> followUps) {
+
         LocalDateTime now = LocalDateTime.now();
+
+        long totalFollowUps = followUps.size();
+
+        long pendingFollowUps = followUps.stream()
+                .filter(followUp ->
+                        followUp.getStatus() == FollowUpStatus.PENDING)
+                .count();
+
+        long upcomingFollowUps = followUps.stream()
+                .filter(followUp ->
+                        followUp.getStatus() == FollowUpStatus.PENDING
+                        && followUp.getFollowUpDate().isAfter(now))
+                .count();
+
+        long overdueFollowUps = followUps.stream()
+                .filter(followUp ->
+                        followUp.getStatus() == FollowUpStatus.PENDING
+                        && followUp.getFollowUpDate().isBefore(now))
+                .count();
+
+        long completedFollowUps = followUps.stream()
+                .filter(followUp ->
+                        followUp.getStatus() == FollowUpStatus.COMPLETED)
+                .count();
+
+        long cancelledFollowUps = followUps.stream()
+                .filter(followUp ->
+                        followUp.getStatus() == FollowUpStatus.CANCELLED)
+                .count();
+
         Map<String, Object> statistics = new LinkedHashMap<>();
-
-        long totalFollowUps =
-                followUpRepository.countByAssignedToId(userId);
-
-        long pendingFollowUps =
-                followUpRepository.countByAssignedToIdAndStatus(
-                        userId, FollowUpStatus.PENDING);
-
-        long upcomingFollowUps =
-                followUpRepository
-                        .countByAssignedToIdAndStatusAndFollowUpDateAfter(
-                                userId, FollowUpStatus.PENDING, now);
-
-        long overdueFollowUps =
-                followUpRepository
-                        .countByAssignedToIdAndStatusAndFollowUpDateBefore(
-                                userId, FollowUpStatus.PENDING, now);
-
-        long completedFollowUps =
-                followUpRepository.countByAssignedToIdAndStatus(
-                        userId, FollowUpStatus.COMPLETED);
-
-        long cancelledFollowUps =
-                followUpRepository.countByAssignedToIdAndStatus(
-                        userId, FollowUpStatus.CANCELLED);
 
         statistics.put("totalFollowUps", totalFollowUps);
         statistics.put("pendingFollowUps", pendingFollowUps);
@@ -160,11 +258,24 @@ public class FollowUpService {
         return statistics;
     }
 
+    // =========================================================
+    // CREATE FOLLOW-UP
+    // =========================================================
+
+    @Transactional
     public FollowUp createFollowUp(
             Long customerId,
             Long assignedToId,
             LocalDateTime followUpDate,
             String notes) {
+
+        if (customerId == null
+                || assignedToId == null
+                || followUpDate == null) {
+
+            throw new IllegalArgumentException(
+                    "Customer, assigned user and follow-up date are required");
+        }
 
         User currentUser = getAuthenticatedUser();
 
@@ -172,18 +283,41 @@ public class FollowUpService {
                 .orElseThrow(() ->
                         new RuntimeException("Customer not found"));
 
+        checkCustomerAccess(customer, currentUser);
+
         User assignedTo = userRepository.findById(assignedToId)
                 .orElseThrow(() ->
                         new RuntimeException("User not found"));
 
-        if (isSalesExecutive(currentUser)) {
+        if (!Boolean.TRUE.equals(assignedTo.getActive())) {
+            throw new IllegalArgumentException(
+                    "Cannot assign a follow-up to an inactive user");
+        }
 
-            checkCustomerOwnership(customerId, currentUser);
+        if (isSalesExecutive(currentUser)) {
 
             if (!assignedTo.getId().equals(currentUser.getId())) {
                 throw new AccessDeniedException(
                         "You can assign follow-ups only to yourself");
             }
+
+        } else if (isSalesManager(currentUser)) {
+
+            boolean isOwnTeamExecutive =
+                    isSalesExecutive(assignedTo)
+                    && assignedTo.getManager() != null
+                    && assignedTo.getManager().getId()
+                            .equals(currentUser.getId());
+
+            if (!isOwnTeamExecutive) {
+                throw new AccessDeniedException(
+                        "You can assign follow-ups only to active executives in your team");
+            }
+
+        } else if (!isAdmin(currentUser)) {
+
+            throw new AccessDeniedException(
+                    "You are not authorized to create follow-ups");
         }
 
         FollowUp followUp = new FollowUp();
@@ -199,9 +333,18 @@ public class FollowUpService {
         followUp.setCreatedAt(now);
         followUp.setUpdatedAt(now);
 
-        return followUpRepository.save(followUp);
+        FollowUp savedFollowUp = followUpRepository.save(followUp);
+
+        prepareFollowUpResponse(savedFollowUp);
+
+        return savedFollowUp;
     }
 
+    // =========================================================
+    // COMPLETE FOLLOW-UP
+    // =========================================================
+
+    @Transactional
     public FollowUp completeFollowUp(Long followUpId) {
 
         FollowUp followUp = getFollowUpAndCheckAccess(followUpId);
@@ -209,9 +352,18 @@ public class FollowUpService {
         followUp.setStatus(FollowUpStatus.COMPLETED);
         followUp.setUpdatedAt(LocalDateTime.now());
 
-        return followUpRepository.save(followUp);
+        FollowUp updatedFollowUp = followUpRepository.save(followUp);
+
+        prepareFollowUpResponse(updatedFollowUp);
+
+        return updatedFollowUp;
     }
 
+    // =========================================================
+    // CANCEL FOLLOW-UP
+    // =========================================================
+
+    @Transactional
     public FollowUp cancelFollowUp(Long followUpId) {
 
         FollowUp followUp = getFollowUpAndCheckAccess(followUpId);
@@ -219,8 +371,16 @@ public class FollowUpService {
         followUp.setStatus(FollowUpStatus.CANCELLED);
         followUp.setUpdatedAt(LocalDateTime.now());
 
-        return followUpRepository.save(followUp);
+        FollowUp updatedFollowUp = followUpRepository.save(followUp);
+
+        prepareFollowUpResponse(updatedFollowUp);
+
+        return updatedFollowUp;
     }
+
+    // =========================================================
+    // FIND FOLLOW-UP AND CHECK ACCESS
+    // =========================================================
 
     private FollowUp getFollowUpAndCheckAccess(Long followUpId) {
 
@@ -230,60 +390,166 @@ public class FollowUpService {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)) {
-
-            if (followUp.getAssignedTo() == null
-                    || !followUp.getAssignedTo().getId()
-                            .equals(currentUser.getId())) {
-
-                throw new AccessDeniedException(
-                        "You cannot modify another user's follow-up");
-            }
-
-            Customer customer = followUp.getCustomer();
-
-            if (customer == null
-                    || customer.getAssignedTo() == null
-                    || !customer.getAssignedTo().getId()
-                            .equals(currentUser.getId())) {
-
-                throw new AccessDeniedException(
-                        "You cannot access follow-ups for this customer");
-            }
+        if (!canAccessFollowUp(followUp, currentUser)) {
+            throw new AccessDeniedException(
+                    "You cannot access this follow-up");
         }
 
         return followUp;
     }
 
-    private boolean canAccessFollowUp(
-            FollowUp followUp, User currentUser) {
+    // =========================================================
+    // CHECK FOLLOW-UP ACCESS
+    // =========================================================
 
-        if (!isSalesExecutive(currentUser)) {
+    private boolean canAccessFollowUp(
+            FollowUp followUp,
+            User currentUser) {
+
+        if (isAdmin(currentUser)) {
             return true;
         }
 
-        return followUp.getAssignedTo() != null
-                && followUp.getAssignedTo().getId().equals(currentUser.getId())
-                && followUp.getCustomer() != null
-                && followUp.getCustomer().getAssignedTo() != null
-                && followUp.getCustomer().getAssignedTo().getId()
-                        .equals(currentUser.getId());
+        if (followUp.getCustomer() == null
+                || followUp.getAssignedTo() == null) {
+            return false;
+        }
+
+        if (isSalesExecutive(currentUser)) {
+
+            return followUp.getAssignedTo().getId()
+                            .equals(currentUser.getId())
+                    && followUp.getCustomer().getAssignedTo() != null
+                    && followUp.getCustomer().getAssignedTo().getId()
+                            .equals(currentUser.getId());
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            // Follow-up must be assigned to this manager
+            // or one of their own executives.
+            if (!belongsToManagerOrOwnTeam(
+                    followUp.getAssignedTo(), currentUser)) {
+                return false;
+            }
+
+            // Unassigned customers are accessible to managers,
+            // but only for their own team's follow-ups.
+            User customerAssignee =
+                    followUp.getCustomer().getAssignedTo();
+
+            if (customerAssignee == null) {
+                return true;
+            }
+
+            // Assigned customers must belong to this manager
+            // or one of their own executives.
+            return belongsToManagerOrOwnTeam(
+                    customerAssignee, currentUser);
+        }
+
+        return false;
     }
 
-    private void checkCustomerOwnership(Long customerId, User currentUser) {
+    // =========================================================
+    // CHECK WHETHER USER BELONGS TO MANAGER OR THEIR TEAM
+    // =========================================================
 
-        Customer customer = customerRepository.findById(customerId)
-                .orElseThrow(() ->
-                        new RuntimeException("Customer not found"));
+    private boolean belongsToManagerOrOwnTeam(
+            User user,
+            User manager) {
 
-        if (customer.getAssignedTo() == null
-                || !customer.getAssignedTo().getId()
-                        .equals(currentUser.getId())) {
+        if (user == null || manager == null) {
+            return false;
+        }
 
-            throw new AccessDeniedException(
-                    "You cannot access this customer's follow-ups");
+        // Manager's own account.
+        if (user.getId().equals(manager.getId())) {
+            return true;
+        }
+
+        // Active or inactive executive reporting directly
+        // to this manager. Historical follow-ups remain visible.
+        return isSalesExecutive(user)
+                && user.getManager() != null
+                && user.getManager().getId()
+                        .equals(manager.getId());
+    }
+
+    // =========================================================
+    // CHECK CUSTOMER ACCESS
+    // =========================================================
+
+    private void checkCustomerAccess(
+            Customer customer,
+            User currentUser) {
+
+        if (isAdmin(currentUser)) {
+            return;
+        }
+
+        User assignedTo = customer.getAssignedTo();
+
+        if (isSalesExecutive(currentUser)) {
+
+            if (assignedTo == null
+                    || !assignedTo.getId().equals(currentUser.getId())) {
+
+                throw new AccessDeniedException(
+                        "You cannot access this customer's follow-ups");
+            }
+
+            return;
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            if (assignedTo == null) {
+                return;
+            }
+
+            boolean belongsToManager =
+                    belongsToManagerOrOwnTeam(assignedTo, currentUser);
+
+            if (!belongsToManager) {
+                throw new AccessDeniedException(
+                        "You cannot access customers outside your team");
+            }
+
+            return;
+        }
+
+        throw new AccessDeniedException(
+                "You are not authorized to access this customer");
+    }
+
+    // =========================================================
+    // INITIALIZE LAZY RELATIONSHIPS FOR RESPONSE DTO
+    // =========================================================
+
+    private void prepareFollowUpResponse(FollowUp followUp) {
+
+        if (followUp.getCustomer() != null) {
+
+            followUp.getCustomer().getId();
+            followUp.getCustomer().getFullName();
+
+            if (followUp.getCustomer().getAssignedTo() != null) {
+                followUp.getCustomer()
+                        .getAssignedTo().getId();
+            }
+        }
+
+        if (followUp.getAssignedTo() != null) {
+
+            followUp.getAssignedTo().getId();
+            followUp.getAssignedTo().getFullName();
         }
     }
+
+    // =========================================================
+    // AUTHENTICATED USER
+    // =========================================================
 
     private User getAuthenticatedUser() {
 
@@ -304,9 +570,30 @@ public class FollowUpService {
                                 "Authenticated user not found"));
     }
 
+    // =========================================================
+    // ROLE CHECKS
+    // =========================================================
+
+    private boolean isAdmin(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() != null
+                && user.getRole().getName().name().equals("ADMIN");
+    }
+
+    private boolean isSalesManager(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() != null
+                && user.getRole().getName().name()
+                        .equals("SALES_MANAGER");
+    }
+
     private boolean isSalesExecutive(User user) {
 
-        return user.getRole().getName().name()
-                .equals("SALES_EXECUTIVE");
+        return user.getRole() != null
+                && user.getRole().getName() != null
+                && user.getRole().getName().name()
+                        .equals("SALES_EXECUTIVE");
     }
 }

@@ -32,16 +32,30 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     List<Customer> findByAssignedToId(Long userId);
 
+    // Customers assigned to Sales Executives reporting to a Manager.
+    List<Customer> findByAssignedToManagerId(Long managerId);
+
+    // Customer statistics
     long countByStatus(CustomerStatus status);
 
     long countByAssignedToIsNotNull();
 
     long countByAssignedToIsNull();
+    long countByAssignedToIsNullAndStatus(CustomerStatus status);
 
-    // Employee-specific dashboard statistics
     long countByAssignedToId(Long userId);
+    
+    List<Customer> findByAssignedToIsNull();
 
     long countByAssignedToIdAndStatus(Long userId, CustomerStatus status);
+
+    // Team customer count
+    long countByAssignedToManagerId(Long managerId);
+
+    // Team customer statistics by status
+    long countByAssignedToManagerIdAndStatus(
+            Long managerId,
+            CustomerStatus status);
 
     @Query("""
         SELECT c
@@ -69,4 +83,37 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
             Pageable pageable
     );
 
+    // Team-based customer search, including unassigned customers.
+    @Query("""
+    	    SELECT c
+    	    FROM Customer c
+    	    LEFT JOIN c.assignedTo assignedUser
+    	    LEFT JOIN assignedUser.manager assignedManager
+    	    WHERE (
+    	        assignedManager.id = :managerId
+    	        OR assignedUser IS NULL
+    	    )
+    	    AND (:search IS NULL OR LOWER(c.fullName) LIKE LOWER(CONCAT('%', :search, '%')))
+    	    AND (:email IS NULL OR LOWER(c.email) LIKE LOWER(CONCAT('%', :email, '%')))
+    	    AND (:phone IS NULL OR c.phone LIKE CONCAT('%', :phone, '%'))
+    	    AND (:company IS NULL OR LOWER(c.company) LIKE LOWER(CONCAT('%', :company, '%')))
+    	    AND (:source IS NULL OR LOWER(c.source) LIKE LOWER(CONCAT('%', :source, '%')))
+    	    AND (:address IS NULL OR LOWER(c.address) LIKE LOWER(CONCAT('%', :address, '%')))
+    	    AND (:notes IS NULL OR LOWER(c.notes) LIKE LOWER(CONCAT('%', :notes, '%')))
+    	    AND (:assignedTo IS NULL OR assignedUser.id = :assignedTo)
+    	    AND (:status IS NULL OR c.status = :status)
+    	    """)
+    	Page<Customer> searchTeamCustomersWithFilters(
+    	        @Param("managerId") Long managerId,
+    	        @Param("search") String search,
+    	        @Param("email") String email,
+    	        @Param("phone") String phone,
+    	        @Param("company") String company,
+    	        @Param("source") String source,
+    	        @Param("address") String address,
+    	        @Param("notes") String notes,
+    	        @Param("assignedTo") Long assignedTo,
+    	        @Param("status") CustomerStatus status,
+    	        Pageable pageable
+    	);
 }

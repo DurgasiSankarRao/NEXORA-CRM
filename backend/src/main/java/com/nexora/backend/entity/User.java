@@ -1,3 +1,4 @@
+
 package com.nexora.backend.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -39,6 +40,12 @@ public class User {
 
     @Column(nullable = false)
     private Boolean active = true;
+
+    // Sales Executive reports to one Sales Manager.
+    @JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "manager_id")
+    private User manager;
 
     public User() {
     }
@@ -112,5 +119,14 @@ public class User {
 
     public void setActive(Boolean active) {
         this.active = active;
+    }
+
+    @JsonIgnore
+    public User getManager() {
+        return manager;
+    }
+
+    public void setManager(User manager) {
+        this.manager = manager;
     }
 }
