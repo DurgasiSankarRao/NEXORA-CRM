@@ -41,19 +41,26 @@ public class DealService {
         this.userRepository = userRepository;
     }
 
+    // --------------------------------------------------
+    // GET ALL DEALS
+    // --------------------------------------------------
+
     @Transactional(readOnly = true)
     public List<Deal> getAllDeals() {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)) {
-            return dealRepository
-                    .findByAssignedToIdOrderByCreatedAtDesc(
-                            currentUser.getId());
-        }
-
-        return dealRepository.findAll();
+        return prepareDeals(
+                dealRepository.findAll()
+                        .stream()
+                        .filter(deal -> canAccessDeal(deal, currentUser))
+                        .toList()
+        );
     }
+
+    // --------------------------------------------------
+    // GET DEAL BY ID
+    // --------------------------------------------------
 
     @Transactional(readOnly = true)
     public Deal getDealById(Long dealId) {
@@ -64,8 +71,12 @@ public class DealService {
 
         checkDealAccess(deal, getAuthenticatedUser());
 
-        return deal;
+        return prepareDeal(deal);
     }
+
+    // --------------------------------------------------
+    // GET DEALS BY CUSTOMER
+    // --------------------------------------------------
 
     @Transactional(readOnly = true)
     public List<Deal> getDealsByCustomer(Long customerId) {
@@ -74,27 +85,47 @@ public class DealService {
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Customer not found"));
 
-        checkCustomerAccess(customer, getAuthenticatedUser());
+        User currentUser = getAuthenticatedUser();
 
-        return dealRepository
-                .findByCustomerIdOrderByCreatedAtDesc(customerId);
+        checkCustomerAccess(customer, currentUser);
+
+        return prepareDeals(
+                dealRepository.findByCustomerIdOrderByCreatedAtDesc(customerId)
+                        .stream()
+                        .filter(deal -> canAccessDeal(deal, currentUser))
+                        .toList()
+        );
     }
+
+    // --------------------------------------------------
+    // GET DEALS BY USER
+    // --------------------------------------------------
 
     @Transactional(readOnly = true)
     public List<Deal> getDealsByUser(Long userId) {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)
-                && !currentUser.getId().equals(userId)) {
+        User requestedUser = userRepository.findById(userId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found"));
 
+        if (!canViewUser(currentUser, requestedUser)) {
             throw new AccessDeniedException(
-                    "You cannot view another user's deals");
+                    "You cannot view this user's deals");
         }
 
-        return dealRepository
-                .findByAssignedToIdOrderByCreatedAtDesc(userId);
+        return prepareDeals(
+                dealRepository.findByAssignedToIdOrderByCreatedAtDesc(userId)
+                        .stream()
+                        .filter(deal -> canAccessDeal(deal, currentUser))
+                        .toList()
+        );
     }
+
+    // --------------------------------------------------
+    // GET DEALS BY STAGE
+    // --------------------------------------------------
 
     @Transactional(readOnly = true)
     public List<Deal> getDealsByStage(DealStage stage) {
@@ -106,85 +137,59 @@ public class DealService {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)) {
-            return dealRepository
-                    .findByAssignedToIdOrderByCreatedAtDesc(
-                            currentUser.getId())
-                    .stream()
-                    .filter(deal -> deal.getStage() == stage)
-                    .toList();
-        }
-
-        return dealRepository
-                .findByStageOrderByCreatedAtDesc(stage);
+        return prepareDeals(
+                dealRepository.findByStageOrderByCreatedAtDesc(stage)
+                        .stream()
+                        .filter(deal -> canAccessDeal(deal, currentUser))
+                        .toList()
+        );
     }
 
-    // Company-wide deal statistics for Admin and Sales Manager.
-    // Sales Executives receive only their own statistics.
+    // --------------------------------------------------
+    // DEAL STATISTICS
+    // --------------------------------------------------
+
     @Transactional(readOnly = true)
     public Map<String, Object> getDealStatistics() {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)) {
-            return getDealStatistics(currentUser.getId());
-        }
+        List<Deal> accessibleDeals = dealRepository.findAll()
+                .stream()
+                .filter(deal -> canAccessDeal(deal, currentUser))
+                .toList();
 
-        Map<String, Object> statistics = new LinkedHashMap<>();
-
-        List<DealStage> closedStages = List.of(
-                DealStage.WON,
-                DealStage.LOST
-        );
-
-        statistics.put("totalDeals", dealRepository.count());
-
-        statistics.put(
-                "activePipelineValue",
-                dealRepository.getActivePipelineValue(closedStages)
-        );
-
-        statistics.put(
-                "wonDeals",
-                dealRepository.countByStage(DealStage.WON)
-        );
-
-        statistics.put(
-                "lostDeals",
-                dealRepository.countByStage(DealStage.LOST)
-        );
-
-        statistics.put(
-                "wonRevenue",
-                dealRepository.getTotalValueByStage(DealStage.WON)
-        );
-
-        Map<String, Long> dealsByStage = new LinkedHashMap<>();
-
-        for (DealStage stage : DealStage.values()) {
-            dealsByStage.put(
-                    stage.name(),
-                    dealRepository.countByStage(stage)
-            );
-        }
-
-        statistics.put("dealsByStage", dealsByStage);
-
-        return statistics;
+        return buildDealStatistics(accessibleDeals);
     }
 
-    // Employee-specific deal statistics.
+    // --------------------------------------------------
+    // USER-SPECIFIC DEAL STATISTICS
+    // --------------------------------------------------
+
     @Transactional(readOnly = true)
     public Map<String, Object> getDealStatistics(Long userId) {
 
         User currentUser = getAuthenticatedUser();
 
-        if (isSalesExecutive(currentUser)
-                && !currentUser.getId().equals(userId)) {
+        User requestedUser = userRepository.findById(userId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found"));
 
+        if (!canViewUser(currentUser, requestedUser)) {
             throw new AccessDeniedException(
-                    "You cannot view another user's deal statistics");
+                    "You cannot view this user's deal statistics");
         }
+
+        List<Deal> accessibleDeals =
+                dealRepository.findByAssignedToIdOrderByCreatedAtDesc(userId)
+                        .stream()
+                        .filter(deal -> canAccessDeal(deal, currentUser))
+                        .toList();
+
+        return buildDealStatistics(accessibleDeals);
+    }
+
+    private Map<String, Object> buildDealStatistics(List<Deal> deals) {
 
         Map<String, Object> statistics = new LinkedHashMap<>();
 
@@ -193,49 +198,53 @@ public class DealService {
                 DealStage.LOST
         );
 
-        statistics.put(
-                "totalDeals",
-                dealRepository.countByAssignedToId(userId)
-        );
+        statistics.put("totalDeals", (long) deals.size());
 
-        statistics.put(
-                "activePipelineValue",
-                dealRepository.getActivePipelineValueByUser(
-                        userId, closedStages)
-        );
+        BigDecimal activePipelineValue = deals.stream()
+                .filter(deal -> !closedStages.contains(deal.getStage()))
+                .map(Deal::getValue)
+                .filter(value -> value != null)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        statistics.put(
-                "wonDeals",
-                dealRepository.countByAssignedToIdAndStage(
-                        userId, DealStage.WON)
-        );
+        statistics.put("activePipelineValue", activePipelineValue);
 
-        statistics.put(
-                "lostDeals",
-                dealRepository.countByAssignedToIdAndStage(
-                        userId, DealStage.LOST)
-        );
+        long wonDeals = deals.stream()
+                .filter(deal -> deal.getStage() == DealStage.WON)
+                .count();
 
-        statistics.put(
-                "wonRevenue",
-                dealRepository.getTotalValueByUserAndStage(
-                        userId, DealStage.WON)
-        );
+        long lostDeals = deals.stream()
+                .filter(deal -> deal.getStage() == DealStage.LOST)
+                .count();
+
+        BigDecimal wonRevenue = deals.stream()
+                .filter(deal -> deal.getStage() == DealStage.WON)
+                .map(Deal::getValue)
+                .filter(value -> value != null)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        statistics.put("wonDeals", wonDeals);
+        statistics.put("lostDeals", lostDeals);
+        statistics.put("wonRevenue", wonRevenue);
 
         Map<String, Long> dealsByStage = new LinkedHashMap<>();
 
         for (DealStage stage : DealStage.values()) {
-            dealsByStage.put(
-                    stage.name(),
-                    dealRepository.countByAssignedToIdAndStage(
-                            userId, stage)
-            );
+
+            long count = deals.stream()
+                    .filter(deal -> deal.getStage() == stage)
+                    .count();
+
+            dealsByStage.put(stage.name(), count);
         }
 
         statistics.put("dealsByStage", dealsByStage);
 
         return statistics;
     }
+
+    // --------------------------------------------------
+    // CREATE DEAL
+    // --------------------------------------------------
 
     public Deal createDeal(
             String title,
@@ -245,6 +254,21 @@ public class DealService {
             String description) {
 
         User currentUser = getAuthenticatedUser();
+
+        if (title == null || title.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Deal title is required");
+        }
+
+        if (value == null || value.signum() < 0) {
+            throw new IllegalArgumentException(
+                    "Deal value must be zero or greater");
+        }
+
+        if (customerId == null) {
+            throw new IllegalArgumentException(
+                    "Customer ID is required");
+        }
 
         Customer customer = customerRepository.findById(customerId)
                 .orElseThrow(() ->
@@ -256,14 +280,46 @@ public class DealService {
 
         if (isSalesExecutive(currentUser)) {
 
-            // A Sales Executive can assign a deal only to themselves.
+            // Sales Executives can assign deals only to themselves.
             assignedTo = currentUser;
 
-        } else if (assignedToId != null) {
+        } else if (isSalesManager(currentUser)) {
 
-            assignedTo = userRepository.findById(assignedToId)
-                    .orElseThrow(() ->
-                            new ResourceNotFoundException("User not found"));
+            // Default an unassigned deal to the manager.
+            if (assignedToId == null) {
+                assignedTo = currentUser;
+            } else {
+                assignedTo = userRepository.findById(assignedToId)
+                        .orElseThrow(() ->
+                                new ResourceNotFoundException("User not found"));
+            }
+
+            if (!Boolean.TRUE.equals(assignedTo.getActive())) {
+                throw new IllegalArgumentException(
+                        "Deals can only be assigned to active users");
+            }
+
+            if (!isSelfOrDirectReport(assignedTo, currentUser)) {
+                throw new AccessDeniedException(
+                        "You can assign deals only to yourself or your direct-report executives");
+            }
+
+        } else if (isAdmin(currentUser)) {
+
+            if (assignedToId != null) {
+                assignedTo = userRepository.findById(assignedToId)
+                        .orElseThrow(() ->
+                                new ResourceNotFoundException("User not found"));
+
+                if (!Boolean.TRUE.equals(assignedTo.getActive())) {
+                    throw new IllegalArgumentException(
+                            "Deals can only be assigned to active users");
+                }
+            }
+
+        } else {
+            throw new AccessDeniedException(
+                    "You are not authorized to create deals");
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -279,8 +335,12 @@ public class DealService {
         deal.setCreatedAt(now);
         deal.setUpdatedAt(now);
 
-        return dealRepository.save(deal);
+        return prepareDeal(dealRepository.save(deal));
     }
+
+    // --------------------------------------------------
+    // UPDATE DEAL STAGE
+    // --------------------------------------------------
 
     public Deal updateDealStage(Long dealId, DealStage stage) {
 
@@ -298,41 +358,150 @@ public class DealService {
         deal.setStage(stage);
         deal.setUpdatedAt(LocalDateTime.now());
 
-        return dealRepository.save(deal);
+        return prepareDeal(dealRepository.save(deal));
+    }
+
+    // --------------------------------------------------
+    // ACCESS CONTROL
+    // --------------------------------------------------
+
+    private boolean canAccessDeal(Deal deal, User currentUser) {
+
+        if (isAdmin(currentUser)) {
+            return true;
+        }
+
+        if (deal.getAssignedTo() == null) {
+            return false;
+        }
+
+        if (isSalesExecutive(currentUser)) {
+
+            return deal.getAssignedTo().getId().equals(currentUser.getId())
+                    && canAccessCustomer(deal.getCustomer(), currentUser);
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            return isSelfOrDirectReport(deal.getAssignedTo(), currentUser)
+                    && canAccessCustomer(deal.getCustomer(), currentUser);
+        }
+
+        return false;
     }
 
     private void checkDealAccess(Deal deal, User currentUser) {
 
+        if (!canAccessDeal(deal, currentUser)) {
+            throw new AccessDeniedException(
+                    "You cannot access this deal");
+        }
+    }
+
+    private boolean canAccessCustomer(
+            Customer customer,
+            User currentUser) {
+
+        if (customer == null) {
+            return false;
+        }
+
+        if (isAdmin(currentUser)) {
+            return true;
+        }
+
+        User assignedTo = customer.getAssignedTo();
+
         if (isSalesExecutive(currentUser)) {
 
-            if (deal.getAssignedTo() == null
-                    || !deal.getAssignedTo().getId()
-                            .equals(currentUser.getId())) {
-
-                throw new AccessDeniedException(
-                        "You cannot access this deal");
-            }
-
-            checkCustomerAccess(deal.getCustomer(), currentUser);
+            return assignedTo != null
+                    && assignedTo.getId().equals(currentUser.getId());
         }
+
+        if (isSalesManager(currentUser)) {
+
+            return assignedTo == null
+                    || isSelfOrDirectReport(assignedTo, currentUser);
+        }
+
+        return false;
     }
 
     private void checkCustomerAccess(
             Customer customer,
             User currentUser) {
 
-        if (isSalesExecutive(currentUser)) {
-
-            if (customer == null
-                    || customer.getAssignedTo() == null
-                    || !customer.getAssignedTo().getId()
-                            .equals(currentUser.getId())) {
-
-                throw new AccessDeniedException(
-                        "You cannot access deals for this customer");
-            }
+        if (!canAccessCustomer(customer, currentUser)) {
+            throw new AccessDeniedException(
+                    "You cannot access deals for this customer");
         }
     }
+
+    // --------------------------------------------------
+    // USER ACCESS CONTROL
+    // --------------------------------------------------
+
+    private boolean canViewUser(User currentUser, User requestedUser) {
+
+        if (isAdmin(currentUser)) {
+            return true;
+        }
+
+        if (currentUser.getId().equals(requestedUser.getId())) {
+            return true;
+        }
+
+        if (isSalesManager(currentUser)) {
+            return isDirectReport(requestedUser, currentUser);
+        }
+
+        return false;
+    }
+
+    private boolean isSelfOrDirectReport(
+            User user,
+            User manager) {
+
+        return user.getId().equals(manager.getId())
+                || isDirectReport(user, manager);
+    }
+
+    private boolean isDirectReport(
+            User user,
+            User manager) {
+
+        return user != null
+                && manager != null
+                && isSalesExecutive(user)
+                && user.getManager() != null
+                && user.getManager().getId().equals(manager.getId());
+    }
+
+    // --------------------------------------------------
+    // ROLE CHECKS
+    // --------------------------------------------------
+
+    private boolean isAdmin(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() == RoleType.ADMIN;
+    }
+
+    private boolean isSalesManager(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() == RoleType.SALES_MANAGER;
+    }
+
+    private boolean isSalesExecutive(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() == RoleType.SALES_EXECUTIVE;
+    }
+
+    // --------------------------------------------------
+    // AUTHENTICATED USER
+    // --------------------------------------------------
 
     private User getAuthenticatedUser() {
 
@@ -353,10 +522,32 @@ public class DealService {
                                 "Authenticated user not found"));
     }
 
-    private boolean isSalesExecutive(User user) {
+    // --------------------------------------------------
+    // LAZY RELATIONSHIP RESPONSE PREPARATION
+    // --------------------------------------------------
 
-        return user.getRole() != null
-                && user.getRole().getName()
-                        == RoleType.SALES_EXECUTIVE;
+    private List<Deal> prepareDeals(List<Deal> deals) {
+
+        return deals.stream()
+                .map(this::prepareDeal)
+                .toList();
+    }
+
+    private Deal prepareDeal(Deal deal) {
+
+        // Initialize fields required by DealResponse
+        // while the service transaction is active.
+
+        if (deal.getCustomer() != null) {
+            deal.getCustomer().getId();
+            deal.getCustomer().getFullName();
+        }
+
+        if (deal.getAssignedTo() != null) {
+            deal.getAssignedTo().getId();
+            deal.getAssignedTo().getFullName();
+        }
+
+        return deal;
     }
 }
