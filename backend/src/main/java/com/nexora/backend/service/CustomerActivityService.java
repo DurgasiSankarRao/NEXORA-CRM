@@ -1,9 +1,9 @@
 
 package com.nexora.backend.service;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -38,11 +38,15 @@ public class CustomerActivityService {
         this.userRepository = userRepository;
     }
 
+    // GET CUSTOMER ACTIVITY HISTORY
+
     @Transactional(readOnly = true)
-    public List<CustomerActivity> getActivitiesByCustomer(Long customerId) {
+    public List<CustomerActivity> getActivitiesByCustomer(
+            Long customerId) {
+
+        User currentUser = getAuthenticatedUser();
 
         Customer customer = getCustomer(customerId);
-        User currentUser = getAuthenticatedUser();
 
         checkCustomerAccess(customer, currentUser);
 
@@ -50,10 +54,27 @@ public class CustomerActivityService {
                 .findByCustomerIdOrderByCreatedAtDesc(customerId);
     }
 
+    // GET RECENT ACTIVITIES
+
     @Transactional(readOnly = true)
     public List<CustomerActivity> getRecentActivities() {
 
         User currentUser = getAuthenticatedUser();
+
+        if (isAdmin(currentUser)) {
+
+            return customerActivityRepository
+                    .findTop10ByOrderByCreatedAtDesc();
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            return customerActivityRepository
+                    .findRecentActivitiesForManager(
+                            currentUser.getId(),
+                            RoleType.SALES_EXECUTIVE,
+                            PageRequest.of(0, 10));
+        }
 
         if (isSalesExecutive(currentUser)) {
 
@@ -63,18 +84,49 @@ public class CustomerActivityService {
                             currentUser.getId());
         }
 
-        return customerActivityRepository
-                .findTop10ByOrderByCreatedAtDesc();
+        throw new AccessDeniedException(
+                "You cannot view customer activities");
     }
 
+    // GET USER-SPECIFIC RECENT ACTIVITIES
+
     @Transactional(readOnly = true)
-    public List<CustomerActivity> getRecentActivitiesByUser(Long userId) {
+    public List<CustomerActivity> getRecentActivitiesByUser(
+            Long userId) {
 
         User currentUser = getAuthenticatedUser();
+
+        if (isAdmin(currentUser)) {
+
+            getUser(userId);
+
+            return customerActivityRepository
+                    .findTop10ByPerformedByIdOrderByCreatedAtDesc(userId);
+        }
+
+        if (isSalesManager(currentUser)) {
+
+            User targetUser = getUser(userId);
+
+            if (!currentUser.getId().equals(userId)
+                    && !isDirectReport(targetUser, currentUser)) {
+
+                throw new AccessDeniedException(
+                        "You cannot view this user's activities");
+            }
+
+            return customerActivityRepository
+                    .findRecentUserActivitiesForManager(
+                            currentUser.getId(),
+                            userId,
+                            RoleType.SALES_EXECUTIVE,
+                            PageRequest.of(0, 10));
+        }
 
         if (isSalesExecutive(currentUser)) {
 
             if (!currentUser.getId().equals(userId)) {
+
                 throw new AccessDeniedException(
                         "You cannot view another user's activities");
             }
@@ -85,9 +137,11 @@ public class CustomerActivityService {
                             currentUser.getId());
         }
 
-        return customerActivityRepository
-                .findTop10ByPerformedByIdOrderByCreatedAtDesc(userId);
+        throw new AccessDeniedException(
+                "You cannot view customer activities");
     }
+
+    // CREATE CUSTOMER ACTIVITY
 
     public CustomerActivity createActivity(
             Long customerId,
@@ -95,40 +149,46 @@ public class CustomerActivityService {
             ActivityType activityType,
             String description) {
 
-        Customer customer = getCustomer(customerId);
         User currentUser = getAuthenticatedUser();
+
+        Customer customer = getCustomer(customerId);
 
         checkCustomerAccess(customer, currentUser);
 
         if (activityType == null) {
+
             throw new IllegalArgumentException(
                     "Activity type is required");
         }
 
         if (description == null || description.isBlank()) {
+
             throw new IllegalArgumentException(
                     "Activity description is required");
         }
 
-        if (description.length() > 5000) {
+        String normalizedDescription = description.trim();
+
+        if (normalizedDescription.length() > 500) {
+
             throw new IllegalArgumentException(
-                    "Activity description must not exceed 5000 characters");
+                    "Activity description must not exceed 500 characters");
         }
 
-        CustomerActivity activity = new CustomerActivity();
+        // Never trust the performer ID supplied by the client.
+        // Always record the authenticated user.
 
-        activity.setCustomer(customer);
-
-        // Always use the authenticated user.
-        // Never trust the performedById supplied by the request.
-        activity.setPerformedBy(currentUser);
-
-        activity.setActivityType(activityType);
-        activity.setDescription(description.trim());
-        activity.setCreatedAt(LocalDateTime.now());
+        CustomerActivity activity = new CustomerActivity(
+                customer,
+                currentUser,
+                activityType,
+                normalizedDescription
+        );
 
         return customerActivityRepository.save(activity);
     }
+
+    // GET CUSTOMER
 
     private Customer getCustomer(Long customerId) {
 
@@ -138,10 +198,23 @@ public class CustomerActivityService {
                                 "Customer not found"));
     }
 
+    // GET USER
+
+    private User getUser(Long userId) {
+
+        return userRepository.findById(userId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "User not found"));
+    }
+
+    // GET AUTHENTICATED USER
+
     private User getAuthenticatedUser() {
 
         Authentication authentication =
-                SecurityContextHolder.getContext().getAuthentication();
+                SecurityContextHolder.getContext()
+                        .getAuthentication();
 
         if (authentication == null
                 || !authentication.isAuthenticated()
@@ -151,26 +224,95 @@ public class CustomerActivityService {
                     "Authentication is required");
         }
 
-        return userRepository.findByEmail(authentication.getName())
+        User user = userRepository
+                .findByEmail(authentication.getName())
                 .orElseThrow(() ->
                         new ResourceNotFoundException(
                                 "Authenticated user not found"));
+
+        if (!Boolean.TRUE.equals(user.getActive())) {
+
+            throw new AccessDeniedException(
+                    "User account is inactive");
+        }
+
+        if (!isAdmin(user)
+                && !isSalesManager(user)
+                && !isSalesExecutive(user)) {
+
+            throw new AccessDeniedException(
+                    "Unsupported user role");
+        }
+
+        return user;
     }
+
+    // CUSTOMER ACCESS CONTROL
 
     private void checkCustomerAccess(
             Customer customer,
             User currentUser) {
 
+        if (isAdmin(currentUser)) {
+            return;
+        }
+
+        User assignedUser = customer.getAssignedTo();
+
+        if (isSalesManager(currentUser)) {
+
+            if (assignedUser == null
+                    || currentUser.getId().equals(assignedUser.getId())
+                    || isDirectReport(assignedUser, currentUser)) {
+
+                return;
+            }
+
+            throw new AccessDeniedException(
+                    "You cannot access activities outside your team");
+        }
+
         if (isSalesExecutive(currentUser)) {
 
-            if (customer.getAssignedTo() == null
-                    || !customer.getAssignedTo().getId()
-                            .equals(currentUser.getId())) {
+            if (assignedUser != null
+                    && currentUser.getId().equals(assignedUser.getId())) {
 
-                throw new AccessDeniedException(
-                        "You cannot access activities for this customer");
+                return;
             }
+
+            throw new AccessDeniedException(
+                    "You cannot access activities for this customer");
         }
+
+        throw new AccessDeniedException(
+                "You cannot access customer activities");
+    }
+
+    // CHECK DIRECT REPORT
+
+    private boolean isDirectReport(
+            User targetUser,
+            User manager) {
+
+        return targetUser != null
+                && isSalesExecutive(targetUser)
+                && targetUser.getManager() != null
+                && manager.getId().equals(
+                        targetUser.getManager().getId());
+    }
+
+    // ROLE HELPERS
+
+    private boolean isAdmin(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() == RoleType.ADMIN;
+    }
+
+    private boolean isSalesManager(User user) {
+
+        return user.getRole() != null
+                && user.getRole().getName() == RoleType.SALES_MANAGER;
     }
 
     private boolean isSalesExecutive(User user) {
