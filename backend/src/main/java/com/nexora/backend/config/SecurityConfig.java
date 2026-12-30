@@ -1,8 +1,10 @@
-
 package com.nexora.backend.config;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -14,6 +16,9 @@ import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -23,9 +28,18 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
+    @Value("${app.cors.allowed-origins:http://localhost:5173}")
+    private String allowedOrigins;
+
+    public SecurityConfig(
+            JwtAuthenticationFilter jwtAuthenticationFilter) {
+
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
     }
+
+    // =========================================================
+    // SECURITY FILTER CHAIN
+    // =========================================================
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http)
@@ -54,10 +68,15 @@ public class SecurityConfig {
                 };
 
         http
+            .cors(cors ->
+                cors.configurationSource(corsConfigurationSource())
+            )
+
             .csrf(csrf -> csrf.disable())
 
             .sessionManagement(session ->
-                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+                session.sessionCreationPolicy(
+                        SessionCreationPolicy.STATELESS)
             )
 
             .exceptionHandling(exception ->
@@ -69,7 +88,10 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
 
                 // Public endpoints
-                .requestMatchers("/api/auth/login", "/error").permitAll()
+                .requestMatchers(
+                        "/api/auth/login",
+                        "/error"
+                ).permitAll()
 
                 // ADMIN-only endpoints
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
@@ -81,12 +103,71 @@ public class SecurityConfig {
             )
 
             .addFilterBefore(
-                jwtAuthenticationFilter,
-                UsernamePasswordAuthenticationFilter.class
+                    jwtAuthenticationFilter,
+                    UsernamePasswordAuthenticationFilter.class
             );
 
         return http.build();
     }
+
+    // =========================================================
+    // CORS CONFIGURATION
+    // =========================================================
+
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+
+        List<String> origins = Arrays.stream(
+                        allowedOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .distinct()
+                .toList();
+
+        if (origins.isEmpty() || origins.contains("*")) {
+
+            throw new IllegalStateException(
+                    "CORS must contain explicit allowed origins"
+            );
+        }
+
+        CorsConfiguration configuration = new CorsConfiguration();
+
+        configuration.setAllowedOrigins(origins);
+
+        configuration.setAllowedMethods(List.of(
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "OPTIONS"
+        ));
+
+        configuration.setAllowedHeaders(List.of(
+                "Authorization",
+                "Content-Type",
+                "Accept"
+        ));
+
+        configuration.setAllowCredentials(false);
+
+        configuration.setMaxAge(3600L);
+
+        UrlBasedCorsConfigurationSource source =
+                new UrlBasedCorsConfigurationSource();
+
+        source.registerCorsConfiguration(
+                "/api/**",
+                configuration
+        );
+
+        return source;
+    }
+
+    // =========================================================
+    // SECURITY ERROR RESPONSE
+    // =========================================================
 
     private void writeErrorResponse(
             HttpServletResponse response,
@@ -95,11 +176,16 @@ public class SecurityConfig {
             String message) throws IOException {
 
         response.setStatus(status.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+
+        response.setContentType(
+                MediaType.APPLICATION_JSON_VALUE
+        );
+
         response.setCharacterEncoding("UTF-8");
 
         response.getWriter().write(
-                "{\"error\":\"" + error + "\",\"message\":\"" + message + "\"}"
+                "{\"error\":\"" + error
+                + "\",\"message\":\"" + message + "\"}"
         );
     }
 }
