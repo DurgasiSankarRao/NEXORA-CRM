@@ -20,7 +20,11 @@ public class CreateUserRequest {
     private String email;
 
     @NotBlank(message = "Password is required")
-    @Size(min = 8, max = 72, message = "Password must be between 8 and 72 characters")
+    @Size(
+        min = 8,
+        max = 72,
+        message = "Password must be between 8 and 72 characters"
+    )
     @Pattern(
         regexp = "^(?=.*[A-Z])(?=.*[a-z])(?=.*\\d)(?=.*[^A-Za-z0-9]).+$",
         message = "Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character"
@@ -36,6 +40,10 @@ public class CreateUserRequest {
     @NotNull(message = "Role ID is required")
     @Positive(message = "Role ID must be greater than zero")
     private Long roleId;
+
+    // Optional manager assignment for Sales Executives.
+    @Positive(message = "Manager ID must be greater than zero")
+    private Long managerId;
 
     public CreateUserRequest() {
     }
@@ -78,5 +86,13 @@ public class CreateUserRequest {
 
     public void setRoleId(Long roleId) {
         this.roleId = roleId;
+    }
+
+    public Long getManagerId() {
+        return managerId;
+    }
+
+    public void setManagerId(Long managerId) {
+        this.managerId = managerId;
     }
 }

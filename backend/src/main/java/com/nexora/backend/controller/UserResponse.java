@@ -1,3 +1,4 @@
+
 package com.nexora.backend.controller;
 
 public class UserResponse {
@@ -14,10 +15,14 @@ public class UserResponse {
 
     private Boolean active;
 
-    public UserResponse() {
+    private Long managerId;
 
+    private String managerName;
+
+    public UserResponse() {
     }
 
+    // Existing constructor preserved for backward compatibility.
     public UserResponse(Long id,
                         String fullName,
                         String email,
@@ -25,12 +30,27 @@ public class UserResponse {
                         String role,
                         Boolean active) {
 
+        this(id, fullName, email, phone, role, active, null, null);
+    }
+
+    // Extended constructor with manager information.
+    public UserResponse(Long id,
+                        String fullName,
+                        String email,
+                        String phone,
+                        String role,
+                        Boolean active,
+                        Long managerId,
+                        String managerName) {
+
         this.id = id;
         this.fullName = fullName;
         this.email = email;
         this.phone = phone;
         this.role = role;
         this.active = active;
+        this.managerId = managerId;
+        this.managerName = managerName;
     }
 
     public Long getId() {
@@ -79,5 +99,21 @@ public class UserResponse {
 
     public void setActive(Boolean active) {
         this.active = active;
+    }
+
+    public Long getManagerId() {
+        return managerId;
+    }
+
+    public void setManagerId(Long managerId) {
+        this.managerId = managerId;
+    }
+
+    public String getManagerName() {
+        return managerName;
+    }
+
+    public void setManagerName(String managerName) {
+        this.managerName = managerName;
     }
 }

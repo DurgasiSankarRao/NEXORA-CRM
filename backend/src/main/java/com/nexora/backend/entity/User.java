@@ -31,7 +31,7 @@ public class User {
     @Column(nullable = false, length = 255)
     private String password;
 
-    @Column(length = 15)
+    @Column(length = 16)
     private String phone;
 
     @ManyToOne(fetch = FetchType.EAGER)
@@ -46,6 +46,15 @@ public class User {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "manager_id")
     private User manager;
+
+    // Used to invalidate previously issued JWT tokens.
+    @JsonIgnore
+    @Column(
+        name = "token_version",
+        nullable = false,
+        columnDefinition = "BIGINT DEFAULT 0"
+    )
+    private Long tokenVersion = 0L;
 
     public User() {
     }
@@ -62,6 +71,7 @@ public class User {
         this.phone = phone;
         this.role = role;
         this.active = true;
+        this.tokenVersion = 0L;
     }
 
     public Long getId() {
@@ -128,5 +138,14 @@ public class User {
 
     public void setManager(User manager) {
         this.manager = manager;
+    }
+
+    @JsonIgnore
+    public Long getTokenVersion() {
+        return tokenVersion;
+    }
+
+    public void setTokenVersion(Long tokenVersion) {
+        this.tokenVersion = tokenVersion;
     }
 }

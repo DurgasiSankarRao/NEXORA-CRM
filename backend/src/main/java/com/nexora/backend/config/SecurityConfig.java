@@ -1,3 +1,4 @@
+
 package com.nexora.backend.config;
 
 import java.io.IOException;
@@ -97,6 +98,10 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/users/**").hasRole("ADMIN")
                 .requestMatchers("/api/roles/**").hasRole("ADMIN")
+
+                // Team management endpoints
+                .requestMatchers("/api/team/**")
+                    .hasAnyRole("ADMIN", "SALES_MANAGER")
 
                 // All remaining endpoints require authentication
                 .anyRequest().authenticated()

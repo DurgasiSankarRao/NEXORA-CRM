@@ -1,6 +1,8 @@
 
 package com.nexora.backend.auth;
 
+import java.nio.charset.StandardCharsets;
+
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -26,33 +28,101 @@ public class AuthService {
 
     public LoginResponse login(LoginRequest request) {
 
-        User user = userService.getUserByEmail(request.getEmail())
-                .orElseThrow(() ->
-                        new InvalidLoginException("Invalid email or password"));
+        if (request == null
 
-        if (!passwordEncoder.matches(
-                request.getPassword(), user.getPassword())) {
+                || request.getEmail() == null
 
-            throw new InvalidLoginException("Invalid email or password");
+                || request.getEmail().isBlank()
+
+                || request.getPassword() == null
+
+                || request.getPassword().isBlank()) {
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
         }
 
+        String password = request.getPassword();
+
+        // BCrypt supports a maximum of 72 password bytes.
+
+        if (password.getBytes(
+                StandardCharsets.UTF_8).length > 72) {
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
+        }
+
+        User user = userService
+
+                .getUserByEmail(request.getEmail())
+
+                .orElseThrow(() ->
+                        new InvalidLoginException(
+                                "Invalid email or password"));
+
+        // Verify the supplied password.
+
+        if (!passwordEncoder.matches(
+                password, user.getPassword())) {
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
+        }
+
+        // Reject inactive accounts.
+
         if (!Boolean.TRUE.equals(user.getActive())) {
-            throw new InvalidLoginException("Invalid email or password");
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
+        }
+
+        // Verify that the account has a valid role.
+
+        if (user.getRole() == null
+
+                || user.getRole().getName() == null) {
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
+        }
+
+        // Verify the account's token version.
+
+        Long tokenVersion = user.getTokenVersion();
+
+        if (tokenVersion == null || tokenVersion < 0) {
+
+            throw new InvalidLoginException(
+                    "Invalid email or password");
         }
 
         String role = user.getRole().getName().name();
 
+        // Generate JWT using the current database token version.
+
         String token = jwtService.generateToken(
+
                 user.getId(),
+
                 user.getEmail(),
-                role
+
+                role,
+
+                tokenVersion
         );
 
         return new LoginResponse(
+
                 user.getId(),
+
                 user.getFullName(),
+
                 user.getEmail(),
+
                 role,
+
                 token
         );
     }

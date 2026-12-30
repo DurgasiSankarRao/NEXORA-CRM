@@ -3,6 +3,7 @@ package com.nexora.backend.config;
 
 import java.io.IOException;
 import java.util.Collections;
+import java.util.Objects;
 
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -14,6 +15,9 @@ import com.nexora.backend.auth.JwtService;
 import com.nexora.backend.entity.User;
 import com.nexora.backend.service.UserService;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,7 +27,6 @@ import jakarta.servlet.http.HttpServletResponse;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
-
     private final UserService userService;
 
     public JwtAuthenticationFilter(
@@ -39,11 +42,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain)
+
             throws ServletException, IOException {
 
-        String authHeader = request.getHeader("Authorization");
+        String authHeader =
+                request.getHeader("Authorization");
 
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+        if (authHeader == null
+                || !authHeader.startsWith("Bearer ")) {
+
             filterChain.doFilter(request, response);
             return;
         }
@@ -52,31 +59,70 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         try {
 
-            if (SecurityContextHolder.getContext().getAuthentication() == null
-                    && jwtService.isTokenValid(token)) {
+            if (SecurityContextHolder.getContext()
+                    .getAuthentication() == null) {
 
-                String email = jwtService.extractEmail(token);
+                // Validate the token and extract claims once.
+
+                Claims claims =
+                        jwtService.parseClaims(token);
+
+                String email = claims.getSubject();
+
+                Long tokenUserId =
+                        jwtService.extractUserId(claims);
+
+                Long tokenVersion =
+                        jwtService.extractTokenVersion(claims);
 
                 if (email != null && !email.isBlank()) {
 
-                    User user = userService.getUserByEmail(email)
+                    User user = userService
+                            .getUserByEmail(email)
                             .orElse(null);
 
                     if (user != null
-                            && Boolean.TRUE.equals(user.getActive())
-                            && user.getRole() != null
-                            && user.getRole().getName() != null) {
 
-                        String role = user.getRole().getName().name();
+                            && Objects.equals(
+                                    user.getId(),
+                                    tokenUserId)
+
+                            && Boolean.TRUE.equals(
+                                    user.getActive())
+
+                            && user.getRole() != null
+
+                            && user.getRole().getName() != null
+
+                            && Objects.equals(
+                                    user.getTokenVersion(),
+                                    tokenVersion)
+
+                            && Objects.equals(
+                                    user.getEmail(),
+                                    email)) {
+
+                        // Always use the current database role.
+
+                        String role =
+                                user.getRole().getName().name();
 
                         SimpleGrantedAuthority authority =
-                                new SimpleGrantedAuthority("ROLE_" + role);
 
-                        UsernamePasswordAuthenticationToken authentication =
+                                new SimpleGrantedAuthority(
+                                        "ROLE_" + role);
+
+                        UsernamePasswordAuthenticationToken
+                                authentication =
+
                                 new UsernamePasswordAuthenticationToken(
-                                        email,
+
+                                        user.getEmail(),
+
                                         null,
-                                        Collections.singletonList(authority)
+
+                                        Collections.singletonList(
+                                                authority)
                                 );
 
                         SecurityContextHolder.getContext()
@@ -85,8 +131,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
             }
 
-        } catch (io.jsonwebtoken.JwtException
-                | IllegalArgumentException e) {
+        } catch (JwtException | IllegalArgumentException e) {
 
             SecurityContextHolder.clearContext();
         }
